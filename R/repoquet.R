@@ -17332,7 +17332,10 @@ load_table_schema_catalog <- function(TableSchemaPath, strict = FALSE) {
 #' whose \code{Source} is \code{"manual"} or \code{"user_approved"}
 #' keeps its reviewed fields, since a human decision outranks both
 #' inference and the registry, and a row for a table or database the
-#' fresh pass did not cover is carried forward unchanged.
+#' fresh pass did not cover is carried forward unchanged. A reviewed
+#' merge decision, \code{MergeReviewed} and \code{MergeGroup}, is
+#' carried onto the fresh row for the same column, whatever its
+#' \code{Source}, while that column keeps the same type.
 #' @param new_schema A data.table of freshly inferred or resolved
 #'   catalog rows.
 #' @param existing_schema A data.table of the catalog currently on
@@ -17359,6 +17362,22 @@ merge_table_schema_catalog <- function(new_schema, existing_schema = NULL) {
   }
   if (!"Source" %in% names(existing)) existing[, Source := NA_character_]
   key_of <- function(x) paste(x$Database, x$TableName, x$Column, sep = "||")
+  #### A reviewed merge decision belongs to a column and the type it covered, whatever the row's Source: a     ####
+  #### column in a group reviewed as "keep separate" stays auto approved, and its review must survive a merge. ####
+  review_fields <- intersect(c("MergeReviewed", "MergeGroup"), names(existing))
+  if (length(review_fields) > 0L && "CanonicalType" %in% intersect(names(new_schema), names(existing))) {
+    type_of <- function(x) vapply(as.character(x), normalize_type_name, character(1), USE.NAMES = FALSE)
+    idx <- match(key_of(new_schema), key_of(existing))
+    hit <- which(!is.na(idx))
+    hit <- hit[which(type_of(new_schema$CanonicalType[hit]) == type_of(existing$CanonicalType[idx[hit]]))]
+    for (field in review_fields) {
+      empty <- is.na(new_schema[[field]]) | !nzchar(trimws(as.character(new_schema[[field]])))
+      fill <- intersect(hit, which(empty))
+      if (length(fill) > 0L) {
+        data.table::set(new_schema, i = fill, j = field, value = existing[[field]][idx[fill]])
+      }
+    }
+  }
   curated <- existing[tolower(as.character(Source)) %in% c("manual", "user_approved")]
   if (nrow(curated) > 0L && nrow(new_schema) > 0L) {
     idx <- match(key_of(new_schema), key_of(curated))
@@ -17701,14 +17720,19 @@ ValidateSchemaMergeKeys <- function(table_schema, strict = FALSE) {
       Databases = paste(sort(unique(Database)), collapse = "; "),
       Detection = "approved_compatibility"),
     by = MergeGroup][NTypes > 1L]
-  keys <- ts[(CandidateMergeKey) & !MergeReviewed & !ExplicitGroup]
-  issues_within_db <- keys[, .(Scope = "within_database",
+  #### A shared key name is exempt only when every table that has it was reviewed: a table nobody reviewed ####
+  #### that disagrees with reviewed ones is still a mismatch.                                              ####
+  keys <- ts[(CandidateMergeKey) & !ExplicitGroup]
+  open <- keys[MergeReviewed == FALSE]
+  keys_within_db <- keys[paste(Database, Column, sep = "\r") %in% paste(open$Database, open$Column, sep = "\r")]
+  keys_cross_db <- keys[Column %in% open$Column]
+  issues_within_db <- keys_within_db[, .(Scope = "within_database",
                                Types = paste(sort(unique(CanonicalType)), collapse = ","),
                                NTypes = data.table::uniqueN(CanonicalType),
                                Tables = paste(sort(unique(DuckDBTable)), collapse = "; "),
                                Detection = if (any(ExplicitMergeKey)) "registry/catalog" else "name_candidate"),
                            by = .(Database, Column)][NTypes > 1L]
-  issues_cross_db <- keys[, .(Scope = "cross_database",
+  issues_cross_db <- keys_cross_db[, .(Scope = "cross_database",
                               Database = "ALL",
                               Types = paste(sort(unique(CanonicalType)), collapse = ","),
                               NTypes = data.table::uniqueN(CanonicalType),

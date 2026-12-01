@@ -197,3 +197,18 @@
   range. A 0/1 flag stored as 0.0/1.0 is the usual case. The rule is applied
   automatically and recorded in `PolicyReport`. Without that evidence, and for text
   where a code is expected, the rule remains a decision.
+* Added two `hcup` rules for the Elixhauser comorbidity columns in the HCUP
+  `DX_PR_GRPS` tables: the `CMR_` flags are `integer`, so SPSS files (which store
+  every number as a double) and delimited files agree without a cross-table
+  decision, and `CMR_VERSION` is `character`. The flag pattern excludes
+  `CMR_VERSION`, because view validation tests every matching rule. An existing
+  registry gains both rules at the next `RepositoryInitialize(profile = "hcup")`;
+  Parquet files already written with double flags are reported as `CAST` by
+  `check_schema_conformance()`.
+* Fixed: a compatibility group reviewed as `Ignore` passed
+  `FinalizeSchemaRegistry()` and then stopped a strict `ParquetBackEndCreate()` load
+  with "Schema merge-key validation failed". `merge_table_schema_catalog()` kept
+  `MergeReviewed` and `MergeGroup` only on manual or user-approved rows; it now
+  carries them to the same column while its type is unchanged, so the load, the
+  rewritten catalog and `BuildRepositoryCatalog()` agree with finalize. A key name
+  shared with a table nobody reviewed is still a mismatch.

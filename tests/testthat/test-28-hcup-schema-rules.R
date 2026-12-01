@@ -74,6 +74,89 @@ test_that("hcup rules type representative columns as intended", {
   }
 })
 
+#### Every Elixhauser flag named in the public HCUP DX_PR_GRPS load programs, 2019 onward.
+cmr_flags <- paste0("CMR_", c(
+  "AIDS", "ALCOHOL", "ARTH", "AUTOIMMUNE", "CANCER_LEUK", "CANCER_LYMPH", "CANCER_METS", "CANCER_NSITU",
+  "CANCER_SOLID", "DEMENTIA", "DEPRESS", "DIAB_CX", "DIAB_UNCX", "DRUG_ABUSE", "HTN_CX", "HTN_UNCX",
+  "LUNG_CHRONIC", "OBESE", "PERIVASC", "THYROID_HYPO", "THYROID_OTH"))
+
+test_that("the comorbidity flags are integer and the software version stays text", {
+  reg <- build_default_schema_registry("hcup")
+  for (flag in cmr_flags) {
+    hit <- schema_registry_match(flag, reg, database = "NIS", table_name = "DX_PR_GRPS")
+    expect_identical(hit$CanonicalType, "integer", info = flag)
+    expect_identical(hit$Role, "analytic", info = flag)
+    expect_identical(hcup_type("NRD", "DX_PR_GRPS", flag, "integer"), "integer", info = flag)
+  }
+  expect_identical(schema_registry_match("CMR_VERSION", reg)$CanonicalType, "character")
+  for (inferred in c("character", "numeric", "integer")) {
+    expect_identical(hcup_type("NIS", "DX_PR_GRPS", "CMR_VERSION", inferred), "character", info = inferred)
+  }
+  #### View validation tests every matching rule, so only the version rule may match CMR_VERSION, in any order.
+  matching <- vapply(reg$ColumnPattern, grepl, logical(1), x = "CMR_VERSION", perl = TRUE, ignore.case = TRUE)
+  expect_identical(reg$ColumnPattern[matching], "^CMR_VERSION$")
+  expect_identical(schema_registry_match("CMR_VERSION", reg[rev(seq_len(nrow(reg)))])$CanonicalType, "character")
+  #### Only names beginning CMR_ are affected, and the generic profile has no such rule.
+  expect_null(schema_registry_match("CMR", reg))
+  expect_null(schema_registry_match("XCMR_AIDS", reg))
+  expect_null(schema_registry_match("CMR_AIDS", build_default_schema_registry("generic")))
+  expect_identical(hcup_type("NIS", "DX_PR_GRPS", "CMR_AIDS", "numeric", build_default_schema_registry("generic")),
+                   "numeric")
+})
+
+test_that("flags read as doubles from SPSS and as integers from text need no decision", {
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("openxlsx")
+  skip_if_not_installed("haven")
+  fx <- new_repo_fixture(); on.exit(unlink(fx$root, recursive = TRUE), add = TRUE)
+  flags <- c("CMR_AIDS", "CMR_AUTOIMMUNE", "CMR_OBESE")
+  synthetic <- function(values) {
+    out <- as.data.frame(stats::setNames(rep(list(values), length(flags)), flags))
+    out$CMR_VERSION <- "2022.1"
+    out
+  }
+  M <- NULL
+  for (database in c("NIS", "NRD", "NEDS")) {
+    dir.create(file.path(fx$root, database))
+    if (database == "NIS") {
+      haven::write_sav(synthetic(c(0, 1, 0, NA, 1)), file.path(fx$root, database, "a.sav"))
+    } else {
+      data.table::fwrite(synthetic(c(0L, 1L, 0L, NA, 1L)), file.path(fx$root, database, "a.csv"))
+    }
+    type <- if (database == "NIS") "sav" else "csv"
+    M <- rbind(M, data.frame(Database = database, MDBDir = database, TableName = "DX_PR_GRPS",
+                             Path = paste0("a.", type), FileType = type, PartitionKey = "year",
+                             PartitionValue = "2022"))
+  }
+  review_path <- file.path(fx$root, "review.xlsx")
+  output <- utils::capture.output(PrepareSchemaRegistry(
+    M, fx$root, file.path(fx$root, "observations.parquet"), review_path, n_workers = 1,
+    SourceFingerprintMode = "none", SchemaProfile = "hcup"))
+  registry <- data.table::as.data.table(openxlsx::read.xlsx(review_path, sheet = "Registry"))
+  flag_rows <- registry[registry$Column %in% flags]
+  expect_identical(nrow(flag_rows), 9L)
+  expect_identical(unique(flag_rows$ObservedTypes[flag_rows$Database == "NIS"]), "numeric")
+  expect_true(all(flag_rows$RecommendedType == "integer"))
+  expect_false(any(flag_rows$RequiresReview))
+  expect_true(all(registry$RecommendedType[registry$Column == "CMR_VERSION"] == "character"))
+  settings <- openxlsx::read.xlsx(review_path, sheet = "Settings")
+  for (name in c("ColumnDecisions", "CompatibilityDecisions", "BlockingSourceErrors")) {
+    expect_equal(as.numeric(settings$Value[settings$Setting == name]), 0, info = name)
+  }
+  catalog_path <- file.path(fx$root, "TableSchemas.xlsx")
+  output <- utils::capture.output(FinalizeSchemaRegistry(review_path, catalog_path, strict = TRUE))
+  catalog <- openxlsx::read.xlsx(catalog_path, sheet = "TableSchemas")
+  expect_true(all(catalog$CanonicalType[catalog$Column %in% flags] == "integer"))
+  expect_true(all(catalog$CanonicalType[catalog$Column == "CMR_VERSION"] == "character"))
+  #### Files written earlier with double flags are reported as a value-safe conversion.
+  old <- file.path(fx$root, "pq_old", "NIS_DX_PR_GRPS", "year=2022")
+  dir.create(old, recursive = TRUE)
+  arrow::write_parquet(synthetic(c(0, 1, 0, NA, 1)), file.path(old, "a.parquet"))
+  output <- utils::capture.output(plan <- check_schema_conformance(
+    catalog_path, file.path(fx$root, "pq_old"), Databases = "NIS"))
+  expect_identical(plan$tables$Action, "CAST")
+})
+
 registry_fixture <- function(extension = "csv", rows = NULL) {
   path <- tempfile("registry_", fileext = paste0(".", extension))
   if (is.null(rows)) rows <- data.frame(

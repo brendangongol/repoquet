@@ -56,3 +56,5 @@ hcup,^.+(INSTANT|DATETIME)$,POSIXct,analytic,Epic,Epic timestamps. Applied only 
 hcup,^LOCATIONEPICID$,character,join_key,Epic,"Epic location identifier; an identifier, not a number."
 hcup,^(ISPRIMARY|PRESENTONADMISSION)$,integer,analytic,Epic,Epic 0/1 diagnosis flags.
 hcup,^(AGEADMIT|LENGTHOFSTAYINDAYS)$,integer,analytic,Epic,Epic whole-number age at admission and length of stay.
+hcup,^CMR_VERSION$,character,code,all,Elixhauser comorbidity software version (text such as 2022.1). Listed before the comorbidity flag rule.
+hcup,^CMR_(?!VERSION$)[A-Z0-9_]+$,integer,analytic,all,"Elixhauser comorbidity 0/1 flags in the HCUP DX_PR_GRPS files. Declared so SPSS doubles and delimited integers agree. CMR_VERSION is excluded in the pattern because view validation tests every matching rule, not only the first."

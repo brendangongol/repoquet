@@ -22,7 +22,10 @@ Preserves human curation across a preflight run: an existing row
 whose \code{Source} is \code{"manual"} or \code{"user_approved"}
 keeps its reviewed fields, since a human decision outranks both
 inference and the registry, and a row for a table or database the
-fresh pass did not cover is carried forward unchanged.
+fresh pass did not cover is carried forward unchanged. A reviewed
+merge decision, \code{MergeReviewed} and \code{MergeGroup}, is
+carried onto the fresh row for the same column, whatever its
+\code{Source}, while that column keeps the same type.
 }
 \examples{
 existing <- data.table::data.table(Database = "DEMO", TableName = "T", Column = "SEX",
